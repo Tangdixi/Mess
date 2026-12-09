@@ -1,0 +1,20 @@
+#!name=Emby CF 优选直连
+#!desc=纯 Surge 自闭环：定时直连探测 Cloudflare 优选 IP（避开欧洲绕路节点）+ 动态 DNS 注入 + 禁 QUIC
+#!system=ios,macos,tvos
+
+[Rule]
+# 禁用 QUIC (UDP 443)，强制播放器走 TCP/HTTP2，避免运营商 UDP QoS 限速
+AND,((DOMAIN-SUFFIX,uuuoo.cc),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+# 强制直连（不消耗 VPS 流量，实际连接到下方动态 DNS 注入的 CF 优选 IP）
+DOMAIN-SUFFIX,uuuoo.cc,DIRECT
+
+[Host]
+# 动态 DNS 脚本：毫秒级返回当前最优 CF IP（对该域名所有端口均生效）
+uuuoo.cc = script:emby-cf-dns
+
+[Script]
+# 1. 热路径 DNS 注入脚本
+emby-cf-dns = type=dns,script-path=https://raw.githubusercontent.com/Tangdixi/Mess/main/surge/emby-cf-opt/emby-cf-dns.js
+
+# 2. 定时直连优选脚本（每 15 分钟探测一次，带防抖不打断播放；如需切换时弹窗通知，把 notify=0 改为 notify=1）
+emby-cf-probe = type=cron,cronexp="*/15 * * * *",wake-system=0,timeout=45,argument=notify=0,script-path=https://raw.githubusercontent.com/Tangdixi/Mess/main/surge/emby-cf-opt/emby-cf-probe.js
