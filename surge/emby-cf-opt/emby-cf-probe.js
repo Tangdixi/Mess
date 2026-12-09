@@ -3,38 +3,39 @@
  *
  * 特性：
  * 1. 全程使用 policy: "DIRECT" 强制走本地宽带真直连测速，不走代理、不耗 VPS 流量
- * 2. 通过 CF-RAY 精准识别落地机房，强力避开欧洲绕路节点 (AMS/FRA/LHR/CDG 等)，优先美西/亚太节点
- * 3. 分批低并发测速 + Top3 复测去抖，避免打满光猫连接数造成延迟失真
- * 4. 防抖切换机制：当前 IP 仍处于优质机房且延迟健康时绝不无故切换，避免打断正在播放的视频
+ * 2. 直接以 Host: uuuoo.cc + auto-redirect: false 探测，强制验证 HTTP 301->https://uuuoo.cc/，
+ *    100% 剔除返回 403/1034（Edge IP Restricted）的不可用 CF IP
+ * 3. 通过 CF-RAY 精准识别落地机房，强力避开欧洲绕路节点 (AMS/FRA/LHR/CDG 等)，优先美西/亚太节点
+ * 4. 分批低并发测速 + Top3 复测去抖，避免打满光猫连接数造成延迟失真
+ * 5. 防抖切换机制：当前 IP 仍可用、处于优质机房且延迟健康时不无故切换，避免打断正在播放的视频
  */
 
+const TARGET_HOST = "uuuoo.cc";
 const STORE_IP_KEY = "emby_cf_best_ip";
 const STORE_META_KEY = "emby_cf_meta";
 
-// 精选 Cloudflare Anycast 候选 IP（覆盖主要优质前缀，避开常见易绕路免费段）
+// 经实测对 uuuoo.cc 有效（非 1034 限制段）的 Cloudflare Anycast 候选 IP
 const CANDIDATE_IPS = [
-  "104.16.51.111",
-  "104.16.132.229",
-  "104.16.249.249",
-  "104.17.24.14",
-  "104.17.0.1",
-  "104.18.0.1",
-  "104.18.32.7",
-  "104.19.0.1",
-  "104.24.0.1",
-  "104.26.0.1",
-  "104.27.0.1",
-  "162.159.36.1",
   "162.159.135.42",
   "162.159.192.1",
   "162.159.195.1",
-  "172.64.155.1",
   "172.66.0.1",
+  "172.64.155.1",
   "172.67.182.10",
   "188.114.96.1",
   "188.114.97.1",
   "188.114.98.1",
   "188.114.99.1",
+  "104.16.0.1",
+  "104.16.249.249",
+  "104.17.0.1",
+  "104.18.0.1",
+  "104.18.32.7",
+  "104.19.0.1",
+  "104.21.0.1",
+  "104.24.0.1",
+  "104.26.0.1",
+  "104.27.0.1",
 ];
 
 // 机房分级：优先美西(近源站)与亚太直连，严厉惩罚欧洲绕路机房
@@ -45,9 +46,9 @@ const BAD_COLOS = new Set([
   "VIE", "CPH", "DUB", "MAN", "BRU", "HEL", "PRG", "LIS", "MRS", "DUS",
 ]);
 
-const BATCH_SIZE = 6;
+const BATCH_SIZE = 5;
 const REQ_TIMEOUT_SEC = 3;
-// 防抖参数：当前 IP 仍是 Tier1/2 且 RTT < 260ms 时，只有新 IP 得分低 30% 且至少快 40ms 才切换
+// 防抖参数：当前 IP 仍有效、在 Tier1/2 且 RTT <= 260ms 时，只有新 IP 得分低 30% 且至少快 40ms 才切换
 const KEEP_MAX_RTT_MS = 260;
 const SWITCH_MIN_RATIO = 0.70;
 const SWITCH_MIN_DIFF_MS = 40;
@@ -87,11 +88,12 @@ function probeOnce(ip) {
       {
         url: `http://${ip}/`,
         headers: {
-          Host: "speed.cloudflare.com",
+          Host: TARGET_HOST,
           "User-Agent": "Mozilla/5.0",
           Connection: "close",
         },
         policy: "DIRECT",
+        "auto-redirect": false,
         timeout: REQ_TIMEOUT_SEC,
       },
       (error, response) => {
@@ -100,15 +102,22 @@ function probeOnce(ip) {
           resolve({ ip, ok: false, rtt: 9999, colo: "", score: 99999 });
           return;
         }
+        const status = Number(response.status || 0);
         const ray = getHeader(response.headers, "cf-ray");
+        const location = getHeader(response.headers, "location");
         const colo = ray.includes("-") ? ray.split("-").pop().trim().toUpperCase() : "";
-        if (!colo) {
-          // 非 Cloudflare 边缘响应，忽略
-          resolve({ ip, ok: false, rtt: 9999, colo: "", score: 99999 });
+
+        // 有效判断：必须有 CF-RAY，且状态码为 301/302 跳转至目标域名（或 200），拒绝 403/1034 边缘封禁 IP
+        const validStatus =
+          ((status === 301 || status === 302) && location.includes(TARGET_HOST)) ||
+          status === 200;
+
+        if (!colo || !validStatus) {
+          resolve({ ip, ok: false, rtt: 9999, colo, status, score: 99999 });
           return;
         }
         const score = rtt + coloPenalty(colo);
-        resolve({ ip, ok: true, rtt, colo, score });
+        resolve({ ip, ok: true, rtt, colo, status, score });
       }
     );
   });
@@ -131,19 +140,24 @@ async function runInBatches(ips, batchSize) {
   const currentIp = ($persistentStore.read(STORE_IP_KEY) || "").trim();
   const pool = Array.from(new Set(currentIp ? [currentIp, ...CANDIDATE_IPS] : CANDIDATE_IPS));
 
-  // 第 1 轮：全池分批直连探测
+  // 第 1 轮：全池分批直连探测（同时校验目标站点可用性）
   const firstRound = await runInBatches(pool, BATCH_SIZE);
   const valid = firstRound.filter((r) => r.ok).sort((a, b) => a.score - b.score);
 
   if (valid.length === 0) {
-    console.log("[Emby-CF] 所有候选 IP 探测失败，保留原配置");
+    // 若所有候选均不可达，清空旧值避免持续命中坏 IP
+    if (currentIp) {
+      $persistentStore.write("", STORE_IP_KEY);
+    }
+    console.log("[Emby-CF] 所有候选 IP 探测失败，已清空缓存回落默认 DNS");
     $done();
     return;
   }
 
-  // 第 2 轮：对 Top 3（以及当前在用 IP）做一次复测取均值，过滤偶发抖动
+  // 第 2 轮：对 Top 3（以及当前在用且有效的 IP）复测取均值，过滤偶发抖动
   const retestTargets = valid.slice(0, 3).map((r) => r.ip);
-  if (currentIp && !retestTargets.includes(currentIp)) {
+  const curValidInRound1 = valid.some((r) => r.ip === currentIp);
+  if (currentIp && curValidInRound1 && !retestTargets.includes(currentIp)) {
     retestTargets.push(currentIp);
   }
   const secondRound = await runInBatches(retestTargets, retestTargets.length);
@@ -179,7 +193,7 @@ async function runInBatches(ips, batchSize) {
   if (currentIp) {
     if (!curStats) {
       shouldSwitch = true;
-      reason = "当前 IP 不可达";
+      reason = "当前 IP 不可用(含403/1034或超时)";
     } else if (BAD_COLOS.has(curStats.colo) && !BAD_COLOS.has(best.colo)) {
       shouldSwitch = true;
       reason = `当前 IP 绕路(${curStats.colo}) -> 切至 ${best.colo}`;
