@@ -1,5 +1,5 @@
 #!name=Emby CF 优选直连
-#!desc=纯 Surge 自闭环：定时直连探测 Cloudflare 优选 IP（避开欧洲绕路节点）+ 动态 DNS 注入 + 禁 QUIC
+#!desc=定时直连探测 Cloudflare 优选 IP（避开欧洲绕路节点）+ 动态 DNS 注入 + 禁 QUIC
 
 [Rule]
 AND,((DOMAIN-SUFFIX,uuuoo.cc),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
@@ -10,4 +10,4 @@ uuuoo.cc = script:emby-cf-dns
 
 [Script]
 emby-cf-dns = type=dns,script-path=https://raw.githubusercontent.com/Tangdixi/Mess/main/surge/emby-cf-opt/emby-cf-dns.js
-emby-cf-probe = type=cron,cronexp="*/15 * * * *",wake-system=0,timeout=45,script-path=https://raw.githubusercontent.com/Tangdixi/Mess/main/surge/emby-cf-opt/emby-cf-probe.js
+emby-cf-probe = type=cron,cronexp="*/15 * * * *",timeout=45,script-path=https://raw.githubusercontent.com/Tangdixi/Mess/main/surge/emby-cf-opt/emby-cf-probe.js
