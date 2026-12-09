@@ -3,13 +3,19 @@
  * 从持久化存储中毫秒级读取 emby-cf-probe.js 测出的最优 Cloudflare IP
  */
 
-const STORE_IP_KEY = "emby_cf_best_ip";
+const STORE_IP_KEY = "emby_cf_best_ip_v2";
 const TTL_SECONDS = 300;
 const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const BLOCKED_IPS = new Set([
+  "104.16.51.111",
+  "104.16.132.229",
+  "104.17.24.14",
+  "162.159.36.1",
+]);
 
 (function main() {
   const bestIp = ($persistentStore.read(STORE_IP_KEY) || "").trim();
-  if (bestIp && IPV4_RE.test(bestIp)) {
+  if (bestIp && IPV4_RE.test(bestIp) && !BLOCKED_IPS.has(bestIp)) {
     $done({
       addresses: [bestIp],
       ttl: TTL_SECONDS,

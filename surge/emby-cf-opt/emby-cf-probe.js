@@ -11,8 +11,8 @@
  */
 
 const TARGET_HOST = "uuuoo.cc";
-const STORE_IP_KEY = "emby_cf_best_ip";
-const STORE_META_KEY = "emby_cf_meta";
+const STORE_IP_KEY = "emby_cf_best_ip_v2";
+const STORE_META_KEY = "emby_cf_meta_v2";
 
 // 经实测对 uuuoo.cc 有效（非 1034 限制段）的 Cloudflare Anycast 候选 IP
 const CANDIDATE_IPS = [
